@@ -1,0 +1,90 @@
+name: python-app-09-cicd
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - src/**
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+
+    outputs:
+      commit_id: 
+
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Generate commit id
+        id: commit
+        run: echo "commit_id=${GITHUB_SHA::6}" >> $GITHUB_OUTPUT
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: 
+          password: 
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          push: true
+          tags: luc09/python-app-09:
+
+  cd:
+    needs: ci
+    runs-on: self-hosted
+
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Update Helm values
+        run: |
+          FILE="charts/python-app-09/values-dev.yaml"
+          TAG=""
+
+          echo "Updating $FILE with tag $TAG"
+
+          sudo apt-get update && sudo apt-get install -y yq
+          yq -Yi ".image.tag = \"$TAG\"" "$FILE"
+
+      - name: Commit changes
+        uses: EndBug/add-and-commit@v9
+        with:
+          message: "Update image tag to "
+
+      - name: Install ArgoCD CLI
+        run: |
+          curl -ksSL -o argocd https://argocd-server.argocd/download/argocd-linux-amd64
+          chmod +x argocd
+          sudo mv ./argocd /usr/local/bin/argocd
+
+      - name: Login to ArgoCD
+        run: |
+          argocd login argocd-server.argocd \
+            --insecure \
+            --grpc-web \
+            --username admin \
+            --password 
+
+      - name: Ensure ArgoCD app
+        run: |
+          APP_NAME=python-app-09
+
+          argocd app get $APP_NAME || argocd app create $APP_NAME \
+            --repo https://github.com/aarsh-mishra-exp/$APP_NAME.git \
+            --path charts/$APP_NAME \
+            --dest-namespace dev \
+            --dest-server https://kubernetes.default.svc \
+            --values values-dev.yaml \
+            --revision main \
+            --sync-policy manual \
+            --sync-option CreateNamespace=true
+
+      - name: Sync app
+        run: |
+          APP_NAME=python-app-09
+          argocd app sync $APP_NAME
+          argocd app wait $APP_NAME --timeout 180
